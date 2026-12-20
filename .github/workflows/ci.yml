@@ -243,6 +243,9 @@ jobs:
       - name: Check the audit export states its confidentiality class
         run: bash tests/release/audit-export-confidentiality.test.sh
 
+      - name: Check audit export confidentiality guard mutations
+        run: bash tests/release/audit-export-confidentiality-regression.test.sh
+
       - name: Check markdown link file discovery
         run: bash tests/release/markdown-link-files.test.sh
 

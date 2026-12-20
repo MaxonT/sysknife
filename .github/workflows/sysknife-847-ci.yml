@@ -1,0 +1,558 @@
+---
+name: sysknife issue 847 fork verification
+
+on:
+  push:
+    branches: ["tmp/ci-*"]
+
+permissions:
+  contents: read
+
+# Cancel superseded runs on the same ref (saves runner minutes). Pushes to
+# main are never cancelled mid-flight; only PR iterations supersede each other.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  docs-and-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The whole history, so the changelog fragment check can diff the
+          # pull request against its merge base.
+          fetch-depth: 0
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Firewall backend reporter fixtures
+        run: python tests/test_firewall_state.py
+
+      # Pinned by hash, because this job holds the workflow token: an unpinned
+      # install lets a compromised release of any of these tools run arbitrary
+      # code on the trusted side of the build. `npm ci` verifies the integrity
+      # entry of every package in tools/ci-node/package-lock.json, transitive
+      # ones included, and `pip --require-hashes` refuses anything that
+      # tools/ci-python/requirements.txt does not list with a sha256. pip itself
+      # is not upgraded: the upgrade fetched an unpinned release before the hash
+      # list could apply. Bump deliberately, and keep the tool versions in
+      # docs/developer-guide.md in step.
+      - name: Install lint tools
+        run: |
+          npm ci --prefix tools/ci-node
+          echo "${GITHUB_WORKSPACE}/tools/ci-node/node_modules/.bin" >> "$GITHUB_PATH"
+          pip install --require-hashes -r tools/ci-python/requirements.txt
+
+      - name: Test action pin comment verification
+        run: bash tests/release/action-pin-comments.test.sh
+
+      - name: Verify action pin version comments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/verify-action-pins.sh
+
+      - name: Check required repository files
+        run: bash scripts/check_repo_completeness.sh
+
+      - name: Check every release and E2E test is invoked by a gate
+        run: bash scripts/check_test_reachability.sh
+
+      - name: Test the reachability gate
+        run: bash tests/release/test-reachability.test.sh
+
+      - name: Check release version consistency
+        run: bash scripts/check_release_versions.sh
+
+      - name: Test atomic release version bumps
+        run: bash tests/release/release-version-bump.test.sh
+
+      - name: Test generated release version consistency
+        run: bash tests/release/release-version-check.test.sh
+
+      - name: Test changelog fragments
+        run: bash tests/release/changelog-fragments.test.sh
+
+      - name: Test the merge queue trigger
+        run: bash tests/release/ci-merge-group.test.sh
+
+      - name: Check the pull request adds a changelog fragment
+        # Pull requests only: a push to main has no base to diff against, and
+        # the merge_group trigger that sysknife#875 adds has none either.
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check_changelog_fragment.sh "$BASE_SHA" "$HEAD_SHA"
+
+      - name: Check the release waits for crates.io to index each crate
+        run: bash tests/release/crates-index-poll.test.sh
+
+      - name: Check GitHub release creation is safe to re-run
+        run: bash tests/release/release-create-rerun.test.sh
+
+      - name: Check release tags require main ancestry and successful CI
+        run: bash tests/release/release-main-guard.test.sh
+
+      - name: Check release CI lookup fails closed
+        run: bash tests/release/check-release-ci.test.sh
+
+      - name: Check npm publishes only after crates.io
+        run: bash tests/release/release-publish-order.test.sh
+
+      - name: Test internal dependency pin coverage
+        run: bash tests/release/release-version-pins.test.sh
+
+      - name: Test the version-site registry is complete
+        run: bash tests/release/version-sites.test.sh
+
+      - name: Check public support and approval claims
+        run: bash tests/release/public-claims.test.sh
+
+      - name: Check test-baseline artifact contract
+        run: bash tests/release/test-baseline-provenance.test.sh
+
+      - name: Test setup package contracts
+        run: npm test --prefix packages/setup
+
+      - name: Check MCP Registry manifest coherence
+        run: bash tests/release/registry-manifest.test.sh
+
+      - name: Check Smithery manifest coherence
+        run: bash tests/release/smithery-manifest.test.sh
+
+      - name: Check Codex plugin manifest metadata
+        run: bash tests/release/codex-plugin-manifest.test.sh
+
+      - name: Check release rehearsal contract
+        run: bash tests/release/release-rehearsal.test.sh
+
+      - name: Check every release carries its provenance bundle
+        run: bash tests/release/release-provenance.test.sh
+
+      - name: Check mount-edit refuses symlinked mountpoints
+        run: bash tests/release/mount-edit.test.sh
+
+      - name: Check scheduled-job unit collision safety
+        run: bash tests/release/scheduled-job-edit.test.sh
+
+      - name: Check a replay reproduces the run that recorded it
+        run: bash tests/release/cassette-replay-parity.test.sh
+
+      - name: Check the secret scanner catches keys and ignores fixtures
+        run: bash tests/release/no-secrets.test.sh
+
+      - name: Check the installer and the daemon agree on the database path
+        run: bash tests/release/database-path-agreement.test.sh
+
+      - name: Check no workflow pins an end-of-life Node release
+        run: bash tests/release/node-eol.test.sh
+
+      - name: Check every CI install is pinned by a hash
+        run: bash tests/release/pinned-dependencies.test.sh
+
+      - name: Check npm audit stays off the pull-request path
+        run: bash tests/release/npm-audit-off-pr-path.test.sh
+
+      - name: Check scheduled Cargo audit workflow
+        run: bash tests/release/cargo-audit-schedule.test.sh
+
+      - name: Check every timeout-capable workflow job has a timeout
+        run: bash tests/release/workflow-timeouts.test.sh
+
+      - name: Check tracked files use portable line endings
+        run: bash tests/release/tracked-eol.test.sh
+
+      - name: Check ShellCheck covers every tracked shell file
+        run: bash tests/release/shellcheck-coverage.test.sh
+
+      - name: Check the DCO check fails unsigned and unreadable ranges
+        run: bash tests/release/dco.test.sh
+
+      - name: Check no workflow puts a secret on a command line
+        run: bash tests/release/secret-argv.test.sh
+
+      - name: Check every lockfile has a Dependabot entry
+        run: bash tests/release/dependabot-coverage.test.sh
+
+      - name: Check each VEX statement holds against Cargo.lock
+        run: bash tests/release/vex.test.sh
+
+      - name: Check the assurance case cites code that exists
+        run: bash tests/release/assurance-case.test.sh
+
+      - name: Check systemd directory modes match tmpfiles
+        run: bash tests/release/systemd-directory-modes.test.sh
+
+      - name: Check rmswap only removes known swap files
+        run: bash tests/release/rmswap.test.sh
+
+      - name: Check log-edit confines rotation to the log root
+        run: bash tests/release/log-edit.test.sh
+
+      - name: Check grub-kargs-edit screens karg deletions
+        run: bash tests/release/grub-kargs-edit.test.sh
+
+      - name: Check sudoers-edit refuses ALL-equivalent grants
+        run: bash tests/release/sudoers-edit.test.sh
+
+      - name: Check fail2ban-ban builds a fixed argv
+        run: bash tests/release/fail2ban-ban.test.sh
+
+      - name: Check helper screens refuse a trailing newline
+        run: bash tests/release/helper-anchoring.test.sh
+
+      - name: Check the docs share cards name an image the build produces
+        run: bash tests/release/docs-share-cards.test.sh
+
+      - name: Check the install knows every directory it writes into
+        run: bash tests/release/install-paths.test.sh
+      - name: Check dev stories use Cargo's target directory
+        run: bash tests/release/dev-stories-target-dir.test.sh
+
+      - name: Check a DESTDIR install stages every file and leaves the host alone
+        run: bash tests/release/destdir-install.test.sh
+
+      - name: Check postgres-contract still requires both job tokens
+        run: bash tests/release/postgres-contract-guard.test.sh
+
+      - name: Check local gate discovery and required-check warnings
+        run: bash tests/release/ci-local.test.sh
+
+      - name: Check bounded actions and removal of shell grants
+        # Root is used only in an isolated fixture subprocess to prove that the
+        # helper irreversibly drops credentials before touching user files.
+        run: sudo -n bash tests/release/action-steps.test.sh
+
+      - name: Check the audit export states its confidentiality class
+        run: bash tests/release/audit-export-confidentiality.test.sh
+
+      - name: Check audit export confidentiality guard mutations
+        run: bash tests/release/audit-export-confidentiality-regression.test.sh
+
+      - name: Check markdown link file discovery
+        run: bash tests/release/markdown-link-files.test.sh
+
+      - name: Install mdBook and plugins
+        env:
+          MDBOOK_VERSION: "0.4.40"
+          MDBOOK_ADMONISH_VERSION: "1.18.0"
+          MDBOOK_SHA256: "9ef07fd288ba58ff3b99d1c94e6d414d431c9a61fdb20348e5beb74b823d546b"
+          MDBOOK_ADMONISH_SHA256: "5d19ec6376c646204235f197c91398cf95873e96e6100982137112056da96fe4"
+        run: |
+          set -euo pipefail
+          curl -sSfL -o mdbook.tar.gz \
+            "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${MDBOOK_SHA256}  mdbook.tar.gz" | sha256sum --check --strict -
+          tar -xzf mdbook.tar.gz --directory /usr/local/bin
+          curl -sSfL -o mdbook-admonish.tar.gz \
+            "https://github.com/tommilligan/mdbook-admonish/releases/download/v${MDBOOK_ADMONISH_VERSION}/mdbook-admonish-v${MDBOOK_ADMONISH_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${MDBOOK_ADMONISH_SHA256}  mdbook-admonish.tar.gz" | sha256sum --check --strict -
+          tar -xzf mdbook-admonish.tar.gz --directory /usr/local/bin
+
+      - name: Check generated mdBook HTML links
+        run: bash tests/release/mdbook-links.test.sh
+
+      - name: Check provider parity across E2E entry points
+        run: bash tests/e2e/provider-parity.test.sh
+
+      - name: Check the E2E installers run only after their sha256 matches
+        run: bash tests/e2e/pinned-installers.test.sh
+
+      - name: Check VM harnesses keep provider keys out of process arguments
+        run: bash tests/e2e/vm-env-secrets.test.sh
+
+      - name: Check story metadata is derived from the story files
+        run: bash tests/e2e/story-metadata.test.sh
+
+      - name: Check story runners reject unproven results
+        run: bash tests/e2e/story-runner-verdicts.test.sh
+
+      - name: Check Ubuntu VM bootstrap contract
+        run: bash tests/e2e/ubuntu-vm-bootstrap.test.sh
+
+      - name: Check no harness syncs another harness's VM disk into its guest
+        run: bash tests/e2e/vm-sync-parity.test.sh
+      - name: Multi-VM tunnel smoke orchestration (offline)
+        run: bash tests/e2e/multi-vm-smoke.test.sh
+
+      - name: Lint markdown
+        run: |
+          markdownlint-cli2 \
+            README.md \
+            CONTRIBUTING.md \
+            SECURITY.md \
+            CODE_OF_CONDUCT.md \
+            ROADMAP.md \
+            docs/architecture.md \
+            docs/developer-guide.md \
+            docs/adr/*.md
+
+      - name: Check internal markdown links
+        run: |
+          file_list="$(mktemp)"
+          trap 'rm -f "$file_list"' EXIT
+          scripts/markdown-link-files.sh > "$file_list" || exit 1
+          count=0
+          while IFS= read -r -d '' file; do
+            markdown-link-check --config .markdown-link-check-internal.json "$file"
+            count=$((count + 1))
+          done < "$file_list"
+          [[ "$count" -gt 0 ]] || { printf 'markdown-link-files: no files checked\n' >&2; exit 1; }
+
+      - name: Check external markdown links
+        run: |
+          file_list="$(mktemp)"
+          trap 'rm -f "$file_list"' EXIT
+          scripts/markdown-link-files.sh --external > "$file_list" || exit 1
+          count=0
+          while IFS= read -r -d '' file; do
+            # Retry on transient network failure. `retryOn429` in the config only
+            # covers rate limiting, and the failures actually seen here were
+            # Status 0 — a connection/DNS blip on the runner against hosts that
+            # were serving 200 at the time. Twice in one day, each costing a
+            # full CI round-trip on an unrelated PR.
+            #
+            # This does not weaken the check: a genuinely dead link fails all
+            # three attempts. It only stops one dropped packet from failing a
+            # build.
+            for attempt in 1 2 3; do
+              if markdown-link-check --config .markdown-link-check.json "$file"; then
+                break
+              fi
+              if [ "$attempt" = 3 ]; then
+                echo "::error::dead link(s) in $file after 3 attempts"
+                exit 1
+              fi
+              echo "link check for $file failed (attempt $attempt/3); retrying in 10s"
+              sleep 10
+            done
+            count=$((count + 1))
+          done < "$file_list"
+          [[ "$count" -gt 0 ]] || { printf 'markdown-link-files: no files checked\n' >&2; exit 1; }
+
+      - name: Lint GitHub issue templates
+        run: bash scripts/lint-github-yaml.sh
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/sysknife-shell
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: "24"
+
+      - name: Install dependencies
+        run: npm ci
+
+      # No npm audit here. It gated every pull request on registry.npmjs.org,
+      # so an outage failed this required job like a real advisory would (#367).
+      # It runs against main in npm-audit.yml; dependency-review below covers
+      # what a pull request introduces.
+
+      - name: Type check
+        run: ./node_modules/.bin/tsc --noEmit
+
+      - name: Test
+        # Wrapper around the same vitest command; it also fails when the
+        # published frontend test count no longer matches the suite.
+        working-directory: ${{ github.workspace }}
+        run: scripts/test_baseline.sh --frontend
+
+  rust:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_HOME: /home/runner/.cargo
+      CARGO_INCREMENTAL: 0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install Tauri system dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # stable (branch)
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+
+      - name: Check release crate lists against Cargo metadata
+        run: bash tests/release/release-crates.test.sh
+
+      - name: Check every published package ships the LICENSE
+        run: bash tests/release/package-license.test.sh
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+
+      - name: Format check
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        # --all-targets so #[cfg(test)] code is linted too. Without it a
+        # duplicated #[test] attribute (which silently drops the test it was
+        # meant for) and dead test helpers both pass CI: rustc emits warnings
+        # that this job never compiles.
+        run: cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+
+      - name: Doc check (broken intra-doc links)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --workspace --locked
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        with:
+          tool: cargo-nextest
+
+      - name: Test workspace
+        # Wrapper around the same nextest command; it also fails when the
+        # published test count in tests/evidence/workspace-tests.json no longer
+        # matches the suite, because the docs derive their figure from it.
+        run: scripts/test_baseline.sh
+
+      - name: The macOS survey command documented in CONTRIBUTING.md still selects tests
+        # Runs after the suite so the list pass is metadata-only. See #411.
+        run: bash tests/release/macos-survey-command.test.sh
+
+  postgres-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: sysknife
+          POSTGRES_PASSWORD: sysknife
+          POSTGRES_DB: sysknife_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sysknife -d sysknife_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      SYSKNIFE_TEST_POSTGRES_URL: >-
+        postgres://sysknife:sysknife@127.0.0.1:5432/sysknife_test?sslmode=disable
+      SYSKNIFE_REQUIRE_POSTGRES: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8  # stable (branch)
+        with:
+          toolchain: stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+
+      - name: Run live Postgres migration and store contract
+        run: cargo test -p sysknife-daemon --test postgres_store --locked -- --include-ignored
+
+      - name: Run live CLI anchor exit-code contract
+        run: >-
+          cargo test -p sysknife-cli --test cli_smoke --locked
+          audit_verify_exits_with_code_1_when_anchor_is_truncated -- --ignored --exact
+
+      - name: Run live CLI postgres-backend anchor contract
+        run: >-
+          cargo test -p sysknife-cli --test cli_smoke --locked
+          postgres_backend_checkpoint_anchors_and_verify_reports_truncation -- --ignored --exact
+
+  security-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83  # v2.90.11
+        with:
+          tool: cargo-audit
+
+      - name: Audit dependencies for known RustSec advisories
+        # Fails the build on any unignored vulnerability. Unmaintained-crate
+        # warnings are reported but non-fatal (default cargo-audit behaviour).
+        #
+        # No advisory is ignored. The RUSTSEC-2026-0097 (rand 0.7.3) ignore was
+        # dropped once the dependency itself left the lockfile: an `--ignore` for
+        # a crate that is no longer built does not protect anything, it only
+        # arms a silent re-acceptance if a future bump drags the crate back in.
+        #
+        # The accepted unmaintained/unsound advisories (all GUI-transitive) are
+        # catalogued in docs/security/audit-advisories.md; those are warnings,
+        # which cargo-audit reports without failing.
+        run: cargo audit
+
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Review dependency changes
+        # dependency-review requires GitHub Advanced Security + the dependency
+        # graph, which are free on public repositories but a paid add-on on
+        # private ones. The repo is private during the launch hold and goes
+        # public at release, so gate the review on visibility: the step no-ops
+        # (job stays green) while private and runs for real once public. The
+        # job itself always runs, so this required check always reports a status.
+        if: github.event.repository.visibility == 'public'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
+        with:
+          fail-on-severity: high
+
+  dco:
+    # Every commit a pull request adds must carry its author's Signed-off-by
+    # trailer, which certifies the Developer Certificate of Origin.
+    # CONTRIBUTING.md explains how to sign off; the main ruleset requires this.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The whole history, so both ends of the pull request's range resolve.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check every commit is signed off by its author
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/check_dco.sh "$BASE_SHA" "$HEAD_SHA"

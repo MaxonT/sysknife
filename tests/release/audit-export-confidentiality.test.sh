@@ -45,15 +45,21 @@ if [ "$hash_line" -ge "$redact_line" ]; then
 fi
 
 # The docs must name the exposure, not merely mention export.
-grep -Fq 'not a redacted artifact' "$cli_doc" \
-    || report "docs/cli.md does not state that an export is not a redacted artifact"
+cli_text="$(tr '\n' ' ' <"$cli_doc" | tr -s '[:space:]' ' ')"
+chain_text="$(tr '\n' ' ' <"$chain_doc" | tr -s '[:space:]' ' ')"
+cli_statements="$(grep -Fo 'not a redacted artifact' <<<"$cli_text" | wc -l | tr -d ' ' || true)"
+if [ "$cli_statements" -lt 2 ] || grep -Eq 'is (still )?a redacted artifact' <<<"$cli_text"; then
+    report "docs/cli.md does not state that an export is not a redacted artifact"
+fi
 grep -Fq 'request_hash' "$cli_doc" \
     || report "docs/cli.md does not name request_hash in the export section"
 grep -Fq 'unredacted' "$cli_doc" \
     || report "docs/cli.md does not say the hash commits to unredacted parameters"
 
-grep -Fq 'redacted artifact' "$chain_doc" \
-    || report "docs/the-audit-chain.md does not state the export confidentiality class"
+if ! grep -Fq 'is not a redacted artifact' <<<"$chain_text" ||
+    grep -Eq 'is (still )?a redacted artifact' <<<"$chain_text"; then
+    report "docs/the-audit-chain.md does not state the export confidentiality class"
+fi
 grep -Fq 'request_hash' "$chain_doc" \
     || report "docs/the-audit-chain.md does not name request_hash"
 
