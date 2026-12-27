@@ -1,0 +1,39 @@
+name: sysknife 847 contributor checks
+on:
+  push:
+    branches: ["tmp/ci-sysknife-847-full"]
+permissions:
+  contents: read
+jobs:
+  contributor-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable (branch)
+        with:
+          toolchain: stable
+          components: rustfmt, clippy
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-nextest,cargo-audit
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf shellcheck
+          npm ci --prefix tools/ci-node
+          pip install --require-hashes -r tools/ci-python/requirements.txt
+          echo "$GITHUB_WORKSPACE/tools/ci-node/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Contributor checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SYSKNIFE_BASE_REF: 87b9526112cf259c3fec1fd0a14974197df6dbf2
+        run: bash scripts/ci-local.sh
